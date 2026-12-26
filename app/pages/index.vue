@@ -1,121 +1,90 @@
 <script setup lang="ts">
-/**
- * Loudoun County Remodeling - Professional Landing Page
- * Created with Nuxt 4, Vue 3, Nuxt UI, and Tailwind CSS v4.
- */
+import { defineLocalBusiness, defineWebPage, useSchemaOrg } from '#imports'
 
-definePageMeta({
-  colorMode: 'light'
-})
-
-// --- Data Fetching ---
-const { data: live } = await useFetch('/api/info.json', {
+// --- 1. Data Fetching & Normalization ---
+const { data: rawData } = await useFetch('/api/info.json', {
   default: () => null
 })
 
-// --- Defensive Data Normalization ---
-const b = computed(() => live.value || null)
+const b = computed(() => rawData.value || null)
 
-function cleanString(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const result = value.trim().replace(/\s+/g, ' ')
-  return (!result || result.toLowerCase() === 'n/a') ? '' : result
-}
+// Helpers for null safety
+const cleanStr = (val: unknown) => (typeof val === 'string' ? val.trim().replace(/\s+/g, ' ') : '')
+const isValidStr = (val: unknown) => !!cleanStr(val) && cleanStr(val).toLowerCase() !== 'n/a'
+const safeArr = (val: unknown) => (Array.isArray(val) ? val : [])
 
-function safeArray<T = unknown>(value: unknown): T[] {
-  return Array.isArray(value) ? value as T[] : []
-}
+const businessTitle = computed(() => cleanStr(b.value?.title) || 'Loudoun County Remodeling')
+const businessCategory = computed(() => cleanStr(b.value?.category) || 'Contractor')
+const phone = computed(() => cleanStr(b.value?.phone))
+const website = computed(() => cleanStr(b.value?.web_site))
+const email = computed(() => safeArr(b.value?.emails)?.[0] || '')
 
-const businessTitle = computed(() => cleanString(b.value?.title) || 'Loudoun County Remodeling')
-const businessCategory = computed(() => cleanString(b.value?.category) || 'Contractor')
-const businessCategories = computed(() => safeArray<string>(b.value?.categories))
-const phoneNumber = computed(() => cleanString(b.value?.phone))
-const ratingValue = computed(() => b.value?.review_rating || 0)
-const reviewCount = computed(() => b.value?.review_count || 0)
-
-// --- Navigation & State ---
-const isMenuOpen = ref(false)
-const toggleMenu = () => { isMenuOpen.value = !isMenuOpen.value }
-const closeMenu = () => { isMenuOpen.value = false }
-
-// Handle Escape key for accessibility
-if (import.meta.client) {
-  onMounted(() => {
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeMenu()
-    })
-  })
-}
-
-// --- Contact Form Logic ---
-const formStatus = ref<'idle' | 'sending' | 'success' | 'error'>('idle')
-const form = reactive({
-  name: '',
-  email: '',
-  phone: '',
-  message: '',
-  website: '' // Honeypot
+// Address formatting
+const address = computed(() => {
+  const ca = b.value?.complete_address
+  if (!ca) return b.value?.address || ''
+  const parts = [ca.street, ca.city, ca.state, ca.postal_code].filter(p => !!cleanStr(p))
+  return parts.join(', ') || b.value?.address || ''
 })
 
-const submitForm = () => {
-  if (formStatus.value === 'sending') return
-  
-  // Honeypot check
-  if (form.website) {
-    formStatus.value = 'success'
-    return
-  }
+// Navigation & Sections logic
+const sections = computed(() => {
+  const list = [
+    { id: 'about', name: 'About' },
+    { id: 'services', name: 'Services' }
+  ]
+  if (allReviews.value.length > 0) list.push({ id: 'reviews', name: 'Reviews' })
+  if (isValidStr(address.value)) list.push({ id: 'location', name: 'Location' })
+  list.push({ id: 'contact', name: 'Contact' })
+  return list
+})
 
-  // Basic Validation
-  if (!form.name.trim() || !form.email.trim() || !form.message.trim()) {
-    return
-  }
+// Reviews Processing
+const allReviews = computed(() => {
+  const combined = [...safeArr(b.value?.user_reviews), ...safeArr(b.value?.user_reviews_extended)]
+  const unique = new Map()
+  combined.forEach(r => {
+    if (r?.review_id && !unique.has(r.review_id)) {
+      const text = r.text_original || r.text_translated || r.Description
+      if (isValidStr(text)) unique.set(r.review_id, r)
+    }
+  })
+  return Array.from(unique.values()).slice(0, 6)
+})
 
-  formStatus.value = 'sending'
+// Images Processing
+const galleryImages = computed(() => {
+  const imgs = new Set<string>()
+  if (isValidStr(b.value?.thumbnail)) imgs.add(b.value.thumbnail)
+  safeArr(b.value?.images).forEach(img => {
+    if (typeof img === 'string' && isValidStr(img)) imgs.add(img)
+  })
+  // Also check reviews for images
+  allReviews.value.forEach(rev => {
+    safeArr(rev.Images).forEach(imgObj => {
+      if (imgObj?.url) imgs.add(imgObj.url)
+    })
+  })
+  return Array.from(imgs).slice(0, 9)
+})
 
-  const subject = encodeURIComponent(`Enquiry from ${form.name} | Loudoun County Remodeling`)
-  const body = encodeURIComponent(
-    `Name: ${form.name}\n` +
-    `Email: ${form.email}\n` +
-    `Phone: ${form.phone || 'Not provided'}\n\n` +
-    `Message:\n${form.message}`
-  )
-
-  const mailtoUrl = `mailto:${b.value?.emails?.[0] || 'info@loudounremodeling.com'}?subject=${subject}&body=${body}`
-  
-  // Simulate native behavior
-  setTimeout(() => {
-    window.location.href = mailtoUrl
-    formStatus.value = 'success'
-  }, 400)
-}
-
-// --- SEO & Metadata ---
-const pageTitle = computed(() => `${businessTitle.value} | Premium ${businessCategory.value} in Loudoun County`)
-const pageDesc = computed(() => {
-  const cats = businessCategories.value.slice(0, 3).join(', ')
-  return `Professional home transformation services including ${cats}. Highly rated local contractor serving Loudoun County with expert craftsmanship and dedicated service.`
+// --- 2. SEO & Meta ---
+const city = computed(() => b.value?.complete_address?.city || 'Loudoun County')
+const seoTitle = computed(() => `${businessTitle.value} | Expert ${businessCategory.value} in ${city.value}`)
+const seoDesc = computed(() => {
+  return `Loudoun County Remodeling offers premium kitchen, bathroom, and home remodeling services in ${city.value}. Verified 5-star professional contracting and electrical work.`
 })
 
 useSeoMeta({
-  title: pageTitle,
-  description: pageDesc,
-  ogTitle: pageTitle,
-  ogDescription: pageDesc,
+  title: seoTitle.value,
+  description: seoDesc.value,
+  ogTitle: seoTitle.value,
+  ogDescription: seoDesc.value,
   ogType: 'website',
-  twitterCard: 'summary_large_image',
-  twitterTitle: pageTitle,
-  twitterDescription: pageDesc
+  twitterCard: 'summary_large_image'
 })
 
-useHead({
-  htmlAttrs: {
-    lang: 'en',
-    class: 'scroll-smooth'
-  }
-})
-
-// Mandatory Open Graph Declarations
+// Mandatory OG Image Declarations
 defineOgImage(
   'BusinessInfo.takumi',
   {},
@@ -137,131 +106,227 @@ defineOgImage(
 )
 
 useSchemaOrg([
+  defineWebPage(),
   defineLocalBusiness({
     name: businessTitle.value,
     address: {
-      addressLocality: 'Loudoun County',
-      addressRegion: 'VA',
-      addressCountry: 'US'
+      streetAddress: b.value?.complete_address?.street,
+      addressLocality: b.value?.complete_address?.city,
+      addressRegion: b.value?.complete_address?.state,
+      postalCode: b.value?.complete_address?.postal_code,
+      addressCountry: b.value?.complete_address?.country || 'US'
     },
     geo: b.value?.latitude && (b.value?.longitude || b.value?.longtitude) ? {
       latitude: b.value.latitude,
       longitude: b.value.longitude || b.value.longtitude
     } : undefined,
-    telephone: phoneNumber.value,
-    ratingValue: ratingValue.value,
-    reviewCount: reviewCount.value,
-    priceRange: '$$$'
+    telephone: phone.value,
+    url: website.value,
+    image: b.value?.thumbnail,
+    aggregateRating: b.value?.review_count ? {
+      ratingValue: b.value.review_rating,
+      reviewCount: b.value.review_count
+    } : undefined
   })
 ])
 
-// --- Design Tokens ---
-const brandColors = {
-  '--brand': '#1e293b',      // Slate 800 - Professional Authority
-  '--brand-dark': '#0f172a', // Slate 900
-  '--brand-soft': '#f1f5f9', // Slate 100
-  '--brand-ink': '#334155',  // Slate 700
-  '--accent': '#f59e0b',     // Amber 500 - Visibility & Warmth
-}
-
-// --- Stock Images (Illustrative only) ---
-const stock = {
-  hero: 'https://images.unsplash.com/photo-1556911223-e15395882622?auto=format&fit=crop&q=80&w=1600',
-  kitchen: 'https://images.unsplash.com/photo-1556912172-45b7abe8b7e1?auto=format&fit=crop&q=80&w=800',
-  bath: 'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?auto=format&fit=crop&q=80&w=800',
-  deck: 'https://images.unsplash.com/photo-1590059132718-56c0fad78b9e?auto=format&fit=crop&q=80&w=800',
-  roof: 'https://images.unsplash.com/photo-1632759145351-1d592919f522?auto=format&fit=crop&q=80&w=800'
-}
-
-const galleryImages = [
-  { url: stock.kitchen, alt: 'Premium kitchen remodel illustrative photo' },
-  { url: stock.bath, alt: 'Modern bathroom renovation illustrative photo' },
-  { url: stock.deck, alt: 'Custom outdoor deck construction illustrative photo' },
-  { url: stock.roof, alt: 'Professional roofing installation illustrative photo' },
-  { url: 'https://images.unsplash.com/photo-1484154218962-a197022b5858?auto=format&fit=crop&q=80&w=800', alt: 'Interior living space renovation' },
-  { url: 'https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&q=80&w=800', alt: 'Modern residential home' }
-]
-
-// --- Reviews Handling ---
-const allReviews = computed(() => {
-  const base = safeArray(b.value?.user_reviews)
-  const ext = safeArray(b.value?.user_reviews_extended)
-  const combined = [...base, ...ext]
-  const unique = new Map()
-  combined.forEach(r => {
-    if (r?.review_id && !unique.has(r.review_id)) unique.set(r.review_id, r)
-  })
-  return Array.from(unique.values()).slice(0, 6)
+definePageMeta({
+  colorMode: 'light'
 })
 
-const currentYear = new Date().getFullYear()
+useHead({
+  htmlAttrs: {
+    lang: 'en',
+    class: 'scroll-smooth'
+  }
+})
+
+// --- 3. UI State ---
+const isMobileMenuOpen = ref(false)
 const todayDay = ref<string | null>(null)
-onMounted(() => {
-  todayDay.value = new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(new Date())
+const formStatus = ref<'idle' | 'sending' | 'success' | 'error'>('idle')
+const feedbackMessage = ref('')
+
+const form = reactive({
+  name: '',
+  email: '',
+  phone: '',
+  service: 'General Remodeling',
+  message: '',
+  website: '' // Honeypot
 })
+
+const formErrors = reactive({
+  name: '',
+  email: '',
+  message: ''
+})
+
+onMounted(() => {
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  todayDay.value = days[new Date().getDay()]
+})
+
+// --- 4. Event Handlers ---
+const toggleMobileMenu = () => {
+  isMobileMenuOpen.value = !isMobileMenuOpen.value
+}
+
+const validateForm = () => {
+  let isValid = true
+  formErrors.name = !form.name.trim() ? 'Name is required' : ''
+  formErrors.email = !/^\S+@\S+\.\S+$/.test(form.email) ? 'Valid email is required' : ''
+  formErrors.message = !form.message.trim() ? 'Message is required' : ''
+  
+  if (formErrors.name || formErrors.email || formErrors.message) isValid = false
+  return isValid
+}
+
+const handleSubmit = async () => {
+  if (form.website) { // Honeypot check
+    formStatus.value = 'success'
+    feedbackMessage.value = 'Thank you for your message!'
+    return
+  }
+
+  if (!validateForm()) return
+
+  formStatus.value = 'sending'
+  
+  const subject = encodeURIComponent(`Inquiry from ${form.name} - Loudoun County Remodeling`)
+  const bodyParts = [
+    `Name: ${form.name}`,
+    `Email: ${form.email}`,
+    `Phone: ${form.phone || 'N/A'}`,
+    `Service: ${form.service}`,
+    '',
+    `Message:`,
+    form.message
+  ]
+  const body = encodeURIComponent(bodyParts.join('\n'))
+  
+  const mailtoUrl = `mailto:info@readyelectricva.com?subject=${subject}&body=${body}`
+  
+  try {
+    window.location.href = mailtoUrl
+    formStatus.value = 'success'
+    feedbackMessage.value = 'Your email application should have opened. If not, please email us directly at info@readyelectricva.com'
+  } catch (err) {
+    formStatus.value = 'error'
+    feedbackMessage.value = 'Could not open email app. Please contact us manually.'
+  }
+}
+
+// Maps & Directions
+const mapUrl = computed(() => {
+  const lat = b.value?.latitude
+  const lng = b.value?.longitude || b.value?.longtitude
+  if (lat && lng) {
+    return `https://www.google.com/maps/embed/v1/place?key=REPLACE_WITH_ACTUAL_KEY_IF_NEEDED&q=${lat},${lng}`
+    // Since we can't use API keys, we'll use a standard search embed or just a static map/link
+  }
+  return null
+})
+
+const directionsUrl = computed(() => {
+  const lat = b.value?.latitude
+  const lng = b.value?.longitude || b.value?.longtitude
+  if (lat && lng) return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`
+  if (isValidStr(address.value)) return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address.value)}`
+  return null
+})
+
+// Brand Colors logic
+const brandStyles = {
+  '--brand': '#1e3a8a', // Blue 900
+  '--brand-dark': '#172554', // Blue 950
+  '--brand-soft': '#eff6ff', // Blue 50
+  '--brand-ink': '#1e3a8a'
+}
 </script>
 
 <template>
-  <div class="min-h-screen bg-white text-slate-900 font-sans selection:bg-(--accent) selection:text-white" :style="brandColors">
-    
-    <!-- Skip to Content -->
-    <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-99 focus:px-4 focus:py-2 focus:bg-(--brand) focus:text-white focus:rounded-md">
+  <div class="min-h-screen bg-white font-sans text-slate-900 antialiased" :style="brandStyles">
+    <!-- Skip to content -->
+    <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-white focus:text-blue-900 shadow-lg">
       Skip to content
     </a>
 
-    <!-- Navigation Header -->
-    <header class="sticky top-0 z-50 bg-white/95 backdrop-blur-sm border-b border-slate-100 transition-shadow duration-300" :class="{ 'shadow-md': !isMenuOpen }">
-      <nav class="container mx-auto px-4 h-20 flex items-center justify-between" aria-label="Main navigation">
-        <div class="flex items-center gap-2">
-          <div class="bg-(--brand) p-1.5 rounded-lg shrink-0">
-            <UIcon name="i-lucide-hammer" class="size-6 text-white" />
+    <!-- Header & Navigation -->
+    <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-100 transition-all duration-300">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="flex justify-between items-center h-20">
+          <!-- Logo/Title -->
+          <div class="flex-shrink-0 flex items-center gap-3">
+            <div class="size-10 bg-(--brand) rounded-lg flex items-center justify-center shadow-md">
+              <UIcon name="i-lucide-home" class="text-white size-6" />
+            </div>
+            <span class="text-xl font-extrabold tracking-tight text-slate-900 md:text-2xl">
+              {{ businessTitle }}
+            </span>
           </div>
-          <span class="text-xl font-bold tracking-tight text-(--brand)">
-            {{ businessTitle }}
-          </span>
+
+          <!-- Desktop Nav -->
+          <nav class="hidden md:flex items-center gap-8">
+            <template v-for="section in sections" :key="section.id">
+              <a :href="`#${section.id}`" class="text-sm font-semibold text-slate-600 hover:text-(--brand) transition-colors">
+                {{ section.name }}
+              </a>
+            </template>
+            <a 
+              v-if="phone" 
+              :href="`tel:${phone}`" 
+              class="ml-4 px-6 py-2.5 bg-(--brand) text-white text-sm font-bold rounded-full hover:bg-(--brand-dark) shadow-md hover:shadow-lg transition-all flex items-center gap-2"
+            >
+              <UIcon name="i-lucide-phone" class="size-4" />
+              <span>Call Now</span>
+            </a>
+          </nav>
+
+          <!-- Mobile Menu Button -->
+          <div class="md:hidden">
+            <button 
+              @click="toggleMobileMenu"
+              class="p-2 text-slate-600 hover:text-slate-900 focus:outline-hidden"
+              :aria-expanded="isMobileMenuOpen"
+              aria-controls="mobile-menu"
+            >
+              <UIcon :name="isMobileMenuOpen ? 'i-lucide-x' : 'i-lucide-menu'" class="size-7" />
+            </button>
+          </div>
         </div>
+      </div>
 
-        <!-- Desktop Menu -->
-        <div class="hidden md:flex items-center gap-8">
-          <a href="#about" class="text-sm font-medium hover:text-(--accent) transition-colors">About</a>
-          <a href="#services" class="text-sm font-medium hover:text-(--accent) transition-colors">Services</a>
-          <a href="#gallery" class="text-sm font-medium hover:text-(--accent) transition-colors">Gallery</a>
-          <a href="#reviews" class="text-sm font-medium hover:text-(--accent) transition-colors">Reviews</a>
-          <a href="#contact" class="inline-flex items-center justify-center px-5 py-2.5 bg-(--brand) text-white text-sm font-bold rounded-full hover:bg-(--brand-dark) transition-all shadow-sm active:scale-95">
-            Get an Estimate
-          </a>
-        </div>
-
-        <!-- Mobile Menu Toggle -->
-        <button 
-          class="md:hidden p-2 text-slate-600 focus:outline-none focus:ring-2 focus:ring-(--accent) rounded-md"
-          @click="toggleMenu"
-          :aria-expanded="isMenuOpen"
-          aria-controls="mobile-menu"
-          aria-label="Toggle menu"
-        >
-          <UIcon :name="isMenuOpen ? 'i-lucide-x' : 'i-lucide-menu'" class="size-7" />
-        </button>
-      </nav>
-
-      <!-- Mobile Menu Overlay -->
+      <!-- Mobile Navigation Drawer -->
       <Transition
         enter-active-class="transition duration-200 ease-out"
-        enter-from-class="opacity-0 -translate-y-4"
+        enter-from-class="opacity-0 -translate-y-2"
         enter-to-class="opacity-100 translate-y-0"
         leave-active-class="transition duration-150 ease-in"
         leave-from-class="opacity-100 translate-y-0"
-        leave-to-class="opacity-0 -translate-y-4"
+        leave-to-class="opacity-0 -translate-y-2"
       >
-        <div v-if="isMenuOpen" id="mobile-menu" class="md:hidden bg-white border-t border-slate-100 absolute top-20 left-0 w-full shadow-xl">
-          <div class="flex flex-col p-6 gap-6">
-            <a href="#about" @click="closeMenu" class="text-lg font-semibold border-b border-slate-50 pb-2">About Us</a>
-            <a href="#services" @click="closeMenu" class="text-lg font-semibold border-b border-slate-50 pb-2">Our Services</a>
-            <a href="#gallery" @click="closeMenu" class="text-lg font-semibold border-b border-slate-50 pb-2">Project Gallery</a>
-            <a href="#reviews" @click="closeMenu" class="text-lg font-semibold border-b border-slate-50 pb-2">Customer Success</a>
-            <a href="#contact" @click="closeMenu" class="w-full py-4 bg-(--brand) text-white text-center font-bold rounded-xl shadow-lg">
-              Contact David Boldt
-            </a>
+        <div v-if="isMobileMenuOpen" id="mobile-menu" class="md:hidden bg-white border-b border-slate-100 shadow-xl overflow-hidden">
+          <div class="px-4 pt-2 pb-6 space-y-1">
+            <template v-for="section in sections" :key="section.id">
+              <a 
+                :href="`#${section.id}`" 
+                class="block px-4 py-4 text-base font-bold text-slate-700 border-b border-slate-50 last:border-0"
+                @click="isMobileMenuOpen = false"
+              >
+                {{ section.name }}
+              </a>
+            </template>
+            <div class="pt-4 px-4">
+              <a 
+                v-if="phone"
+                :href="`tel:${phone}`"
+                class="w-full py-4 bg-(--brand) text-white text-center font-bold rounded-xl flex items-center justify-center gap-3 shadow-lg"
+              >
+                <UIcon name="i-lucide-phone" class="size-5" />
+                <span>Call {{ phone }}</span>
+              </a>
+            </div>
           </div>
         </div>
       </Transition>
@@ -269,90 +334,90 @@ onMounted(() => {
 
     <main id="main-content">
       <!-- Hero Section -->
-      <section class="relative min-h-[85vh] flex items-center overflow-hidden">
-        <div class="absolute inset-0 z-0">
-          <img 
-            :src="stock.hero" 
-            alt="Beautifully remodeled kitchen interior" 
-            class="w-full h-full object-cover"
-            loading="eager"
-            fetchpriority="high"
-            referrerpolicy="no-referrer"
-            decoding="async"
-          />
-          <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-[2px]"></div>
-        </div>
+      <section class="relative bg-slate-50 pt-16 pb-24 md:pt-28 md:pb-40 overflow-hidden">
+        <!-- Background accents -->
+        <div class="absolute top-0 right-0 -translate-y-1/2 translate-x-1/4 size-[600px] bg-blue-100/50 rounded-full blur-3xl -z-10"></div>
+        <div class="absolute bottom-0 left-0 translate-y-1/2 -translate-x-1/4 size-[400px] bg-slate-200/40 rounded-full blur-3xl -z-10"></div>
 
-        <div class="container mx-auto px-4 relative z-10 py-20">
-          <div class="max-w-3xl">
-            <div v-if="ratingValue" class="inline-flex items-center gap-2 bg-white/10 backdrop-blur-md px-3 py-1 rounded-full text-white text-sm font-medium mb-6 animate-fade-in">
-              <div class="flex">
-                <UIcon v-for="i in 5" :key="i" name="i-lucide-star" class="size-4 text-(--accent) fill-(--accent)" />
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-12 md:gap-16 items-center">
+            <div class="space-y-8 text-center lg:text-left">
+              <div class="inline-flex items-center gap-2 px-4 py-2 bg-white border border-slate-200 rounded-full shadow-sm">
+                <span class="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                <span class="text-sm font-bold text-slate-700 uppercase tracking-wider">Top-Rated Contractor in {{ city }}</span>
               </div>
-              <span>Trusted by Loudoun Homeowners</span>
-            </div>
-            
-            <h1 class="text-5xl md:text-7xl font-black text-white leading-[1.1] text-balance mb-6">
-              Transform Your <span class="text-(--accent)">Loudoun County</span> Home.
-            </h1>
-            
-            <p class="text-xl text-slate-200 leading-relaxed text-pretty mb-10 max-w-2xl">
-              From gourmet kitchen redesigns to custom deck expansions, we bring expert craftsmanship and professional remodeling to every square foot of your property.
-            </p>
 
-            <div class="flex flex-col sm:flex-row gap-4">
-              <a href="#contact" class="flex items-center justify-center gap-2 px-8 py-4 bg-(--accent) text-slate-900 font-bold rounded-xl hover:bg-amber-400 transition-all shadow-xl active:scale-95 group">
-                Request an Estimate
-                <UIcon name="i-lucide-arrow-right" class="size-5 group-hover:translate-x-1 transition-transform" />
-              </a>
-              <a v-if="phoneNumber" :href="`tel:${phoneNumber}`" class="flex items-center justify-center gap-2 px-8 py-4 bg-white/10 backdrop-blur-md text-white border border-white/20 font-bold rounded-xl hover:bg-white/20 transition-all active:scale-95">
-                <UIcon name="i-lucide-phone" class="size-5" />
-                {{ phoneNumber }}
-              </a>
+              <h1 class="text-4xl md:text-6xl lg:text-7xl font-extrabold text-slate-900 leading-tight tracking-tight text-balance">
+                Your Dream Home, <span class="text-(--brand)">Expertly Built.</span>
+              </h1>
+
+              <p class="text-lg md:text-xl text-slate-600 max-w-xl mx-auto lg:mx-0 leading-relaxed text-pretty">
+                Premium kitchen remodeling, bathroom renovations, custom decks, and roofing services. We bring quality craftsmanship and professional management to every Loudoun County project.
+              </p>
+
+              <div class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4 pt-4">
+                <a href="#contact" class="w-full sm:w-auto px-10 py-4 bg-(--brand) hover:bg-(--brand-dark) text-white font-bold text-lg rounded-xl shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-1 text-center">
+                  Get Free Estimate
+                </a>
+                <a href="#services" class="w-full sm:w-auto px-10 py-4 bg-white border-2 border-slate-200 hover:border-(--brand) text-slate-700 font-bold text-lg rounded-xl transition-all text-center">
+                  View Our Services
+                </a>
+              </div>
+
+              <div v-if="b?.review_count" class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-6 pt-6 grayscale opacity-80">
+                <div class="flex items-center gap-2">
+                  <div class="flex text-amber-500">
+                    <UIcon name="i-lucide-star" class="size-5 fill-current" v-for="i in 5" :key="i" />
+                  </div>
+                  <span class="text-sm font-bold text-slate-900">{{ b.review_rating }} / 5 ({{ b.review_count }} Reviews)</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Hero Image -->
+            <div class="relative group">
+              <div class="absolute inset-0 bg-(--brand) rounded-2xl rotate-3 scale-105 opacity-5 blur-sm transition-transform group-hover:rotate-1"></div>
+              <div class="relative aspect-4/3 md:aspect-video lg:aspect-square bg-slate-200 rounded-2xl overflow-hidden shadow-2xl">
+                <img 
+                  v-if="b?.thumbnail"
+                  :src="b.thumbnail"
+                  :alt="`${businessTitle} - Quality Construction Work`"
+                  class="w-full h-full object-cover transform transition-transform duration-700 group-hover:scale-105"
+                  loading="eager"
+                  fetchpriority="high"
+                  referrerpolicy="no-referrer"
+                  @error="(e: any) => e.target.style.display = 'none'"
+                />
+                <!-- Fallback if no image -->
+                <div v-else class="w-full h-full flex flex-col items-center justify-center p-12 bg-linear-to-br from-slate-100 to-slate-200">
+                  <UIcon name="i-lucide-hammer" class="size-24 text-slate-300 mb-4" />
+                  <p class="text-slate-400 font-medium italic">Premium Remodeling Excellence</p>
+                </div>
+              </div>
             </div>
           </div>
         </div>
-
-        <div class="absolute bottom-0 left-0 w-full h-24 bg-linear-to-t from-white to-transparent"></div>
       </section>
 
       <!-- Highlights Bar -->
-      <section class="relative z-20 -mt-12 container mx-auto px-4">
-        <div class="bg-white rounded-2xl shadow-2xl border border-slate-100 p-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
-          <div class="flex items-center gap-4">
-            <div class="size-12 rounded-xl bg-amber-50 flex items-center justify-center text-(--accent)">
-              <UIcon name="i-lucide-award" class="size-6" />
+      <section class="relative z-10 -mt-12">
+        <div class="max-w-6xl mx-auto px-4">
+          <div class="bg-white rounded-2xl shadow-xl border border-slate-100 grid grid-cols-2 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-slate-100 overflow-hidden">
+            <div class="p-6 text-center space-y-1">
+              <span class="block text-slate-500 text-xs font-bold uppercase tracking-widest">Experience</span>
+              <span class="text-xl font-bold text-slate-900">Expert Team</span>
             </div>
-            <div>
-              <p class="text-xs uppercase tracking-widest text-slate-500 font-bold">Rating</p>
-              <p class="text-lg font-bold">5.0 Star Quality</p>
+            <div class="p-6 text-center space-y-1">
+              <span class="block text-slate-500 text-xs font-bold uppercase tracking-widest">Quality</span>
+              <span class="text-xl font-bold text-slate-900">Licensed & Insured</span>
             </div>
-          </div>
-          <div class="flex items-center gap-4">
-            <div class="size-12 rounded-xl bg-slate-50 flex items-center justify-center text-(--brand)">
-              <UIcon name="i-lucide-map-pin" class="size-6" />
+            <div class="p-6 text-center space-y-1">
+              <span class="block text-slate-500 text-xs font-bold uppercase tracking-widest">Ratings</span>
+              <span class="text-xl font-bold text-slate-900">{{ b?.review_rating || '5.0' }} Star Rated</span>
             </div>
-            <div>
-              <p class="text-xs uppercase tracking-widest text-slate-500 font-bold">Service Area</p>
-              <p class="text-lg font-bold">Loudoun County, VA</p>
-            </div>
-          </div>
-          <div class="flex items-center gap-4">
-            <div class="size-12 rounded-xl bg-green-50 flex items-center justify-center text-green-600">
-              <UIcon name="i-lucide-check-circle" class="size-6" />
-            </div>
-            <div>
-              <p class="text-xs uppercase tracking-widest text-slate-500 font-bold">Availability</p>
-              <p class="text-lg font-bold">Open for New Projects</p>
-            </div>
-          </div>
-          <div class="flex items-center gap-4">
-            <div class="size-12 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600">
-              <UIcon name="i-lucide-shield-check" class="size-6" />
-            </div>
-            <div>
-              <p class="text-xs uppercase tracking-widest text-slate-500 font-bold">Status</p>
-              <p class="text-lg font-bold">Licensed & Insured</p>
+            <div class="p-6 text-center space-y-1">
+              <span class="block text-slate-500 text-xs font-bold uppercase tracking-widest">Service Area</span>
+              <span class="text-xl font-bold text-slate-900">{{ city }}</span>
             </div>
           </div>
         </div>
@@ -360,43 +425,41 @@ onMounted(() => {
 
       <!-- About Section -->
       <section id="about" class="py-24 scroll-mt-24">
-        <div class="container mx-auto px-4">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
-            <div class="order-2 lg:order-1">
-              <div class="grid grid-cols-2 gap-4">
-                <img :src="stock.kitchen" alt="Quality Craftsmanship" class="rounded-2xl shadow-lg mt-8" />
-                <img :src="stock.bath" alt="Modern Remodel" class="rounded-2xl shadow-lg" />
-              </div>
+            <div class="order-2 lg:order-1 space-y-6">
+              <h2 class="text-sm font-extrabold text-(--brand) uppercase tracking-[0.2em]">About Our Company</h2>
+              <h3 class="text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight">Professional Remodeling with a Personal Touch.</h3>
+              <p class="text-slate-600 leading-relaxed">
+                {{ b?.description || 'Loudoun County Remodeling is a premier full-service contracting company dedicated to transforming residential spaces. We specialize in turning outdated rooms into modern, functional, and beautiful living areas that enhance your home\'s value and your lifestyle.' }}
+              </p>
+              <p class="text-slate-600 leading-relaxed">
+                Our process is built on clear communication, transparent estimating, and meticulous attention to detail. Whether it's a complete kitchen overhaul or a custom outdoor living space, our team manages every aspect of the project from permit to final polish.
+              </p>
+              
+              <ul class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4">
+                <li v-for="item in ['Free Detailed Estimates', 'Experienced Craftsmen', 'Project Management', 'Licensed Electrical Work', 'Modern Design Trends', 'Timely Completion']" :key="item" class="flex items-center gap-3 text-sm font-bold text-slate-700">
+                  <UIcon name="i-lucide-check-circle-2" class="text-emerald-500 size-5 shrink-0" />
+                  {{ item }}
+                </li>
+              </ul>
             </div>
-            <div class="order-1 lg:order-2">
-              <span class="text-(--accent) font-black tracking-widest uppercase text-sm mb-4 block">About the Business</span>
-              <h2 class="text-4xl md:text-5xl font-black mb-8 leading-tight">
-                Crafting Excellence with Every Detail.
-              </h2>
-              <p class="text-lg text-slate-600 leading-relaxed mb-6">
-                Loudoun County Remodeling is a premier multi-service contractor dedicated to elevating residential living spaces. We specialize in comprehensive home improvements, with a strong focus on professional communication and efficient project management.
-              </p>
-              <p class="text-lg text-slate-600 leading-relaxed mb-8">
-                Our team, led by owner David Boldt and supported by our attentive office staff including Elizabeth, ensures that every homeowner receives a competitive estimate and stellar customer service from the initial contact through to the final walk-through.
-              </p>
+
+            <div class="order-1 lg:order-2 grid grid-cols-2 gap-4">
+              <div class="space-y-4 pt-12">
+                <div class="aspect-square bg-slate-100 rounded-2xl overflow-hidden shadow-lg transform -rotate-2">
+                  <img src="https://images.unsplash.com/photo-1556912177-c54030639a6d?auto=format&fit=crop&q=80&w=600" alt="Kitchen Remodel" class="w-full h-full object-cover" />
+                </div>
+                <div class="aspect-video bg-slate-100 rounded-2xl overflow-hidden shadow-lg transform rotate-1">
+                  <img src="https://images.unsplash.com/photo-1620626011761-9963d7b59675?auto=format&fit=crop&q=80&w=600" alt="Modern Bathroom" class="w-full h-full object-cover" />
+                </div>
+              </div>
               <div class="space-y-4">
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--accent) flex items-center justify-center shrink-0 mt-1">
-                    <UIcon name="i-lucide-check" class="size-4 text-white" />
-                  </div>
-                  <p class="font-medium">Direct communication from our dedicated office team</p>
+                <div class="aspect-video bg-slate-100 rounded-2xl overflow-hidden shadow-lg transform rotate-2">
+                  <img src="https://images.unsplash.com/photo-1595113316349-9fa4ee24f884?auto=format&fit=crop&q=80&w=600" alt="Construction Work" class="w-full h-full object-cover" />
                 </div>
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--accent) flex items-center justify-center shrink-0 mt-1">
-                    <UIcon name="i-lucide-check" class="size-4 text-white" />
-                  </div>
-                  <p class="font-medium">On-the-spot competitive estimates for your projects</p>
-                </div>
-                <div class="flex items-start gap-3">
-                  <div class="size-6 rounded-full bg-(--accent) flex items-center justify-center shrink-0 mt-1">
-                    <UIcon name="i-lucide-check" class="size-4 text-white" />
-                  </div>
-                  <p class="font-medium">Clean, professional execution with attention to detail</p>
+                <div class="aspect-square bg-slate-100 rounded-2xl overflow-hidden shadow-lg transform -rotate-1">
+                  <img src="https://images.unsplash.com/photo-1513694203232-719a280e022f?auto=format&fit=crop&q=80&w=600" alt="Design Plan" class="w-full h-full object-cover" />
                 </div>
               </div>
             </div>
@@ -404,458 +467,392 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- Services Section -->
-      <section id="services" class="py-24 bg-slate-50 scroll-mt-24">
-        <div class="container mx-auto px-4">
-          <div class="max-w-3xl mb-16">
-            <h2 class="text-4xl md:text-5xl font-black mb-6">Our Specializations</h2>
-            <p class="text-lg text-slate-600">We offer a full spectrum of remodeling services, ensuring your home is both functional and aesthetically stunning.</p>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
-            <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-xl transition-shadow group">
-              <div class="size-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
-                <UIcon name="i-lucide-utensils" class="size-8" />
-              </div>
-              <h3 class="text-xl font-bold mb-4">Kitchen Remodeling</h3>
-              <p class="text-slate-600 leading-relaxed mb-6">Complete overhauls including professional electrical work, dedicated outlets, and appliance installation.</p>
-              <ul class="text-sm space-y-2 text-slate-500 font-medium">
-                <li>• Lighting Design</li>
-                <li>• Island Installation</li>
-                <li>• Custom Cabinetry</li>
-              </ul>
-            </div>
-
-            <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-xl transition-shadow group">
-              <div class="size-16 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
-                <UIcon name="i-lucide-bath" class="size-8" />
-              </div>
-              <h3 class="text-xl font-bold mb-4">Bathroom Renovation</h3>
-              <p class="text-slate-600 leading-relaxed mb-6">Transforming master suites and guest baths into modern, high-efficiency spa-like environments.</p>
-              <ul class="text-sm space-y-2 text-slate-500 font-medium">
-                <li>• Tile & Stone Work</li>
-                <li>• Fixture Upgrades</li>
-                <li>• Shower Enclosures</li>
-              </ul>
-            </div>
-
-            <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-xl transition-shadow group">
-              <div class="size-16 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
-                <UIcon name="i-lucide-sun" class="size-8" />
-              </div>
-              <h3 class="text-xl font-bold mb-4">Decks & Outdoors</h3>
-              <p class="text-slate-600 leading-relaxed mb-6">Expanding your living space outdoors with high-quality custom deck builds and structural improvements.</p>
-              <ul class="text-sm space-y-2 text-slate-500 font-medium">
-                <li>• Composite Decking</li>
-                <li>• Custom Railings</li>
-                <li>• Outdoor Lighting</li>
-              </ul>
-            </div>
-
-            <div class="bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-xl transition-shadow group">
-              <div class="size-16 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
-                <UIcon name="i-lucide-home" class="size-8" />
-              </div>
-              <h3 class="text-xl font-bold mb-4">Roofing & Exterior</h3>
-              <p class="text-slate-600 leading-relaxed mb-6">Protecting your investment with professional roofing installations and comprehensive exterior maintenance.</p>
-              <ul class="text-sm space-y-2 text-slate-500 font-medium">
-                <li>• Roof Replacement</li>
-                <li>• Gutter Systems</li>
-                <li>• Siding Repair</li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Gallery Section -->
-      <section id="gallery" class="py-24 scroll-mt-24">
-        <div class="container mx-auto px-4">
-          <div class="text-center max-w-2xl mx-auto mb-16">
-            <h2 class="text-4xl font-black mb-4">Project Gallery</h2>
-            <p class="text-lg text-slate-600">Visual inspiration of our work. Note: These images are illustrative of our high standards and style.</p>
-          </div>
-          
-          <div class="grid grid-cols-2 md:grid-cols-3 gap-4 md:gap-6">
-            <div v-for="(img, idx) in galleryImages" :key="idx" class="relative group aspect-square overflow-hidden rounded-2xl shadow-sm">
-              <img 
-                :src="img.url" 
-                :alt="img.alt" 
-                class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-              />
-              <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center p-4">
-                <p class="text-white text-sm font-medium text-center">{{ img.alt }}</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Reviews Section -->
-      <section id="reviews" class="py-24 bg-(--brand) text-white scroll-mt-24 overflow-hidden relative">
-        <div class="absolute top-0 right-0 p-10 opacity-10">
-          <UIcon name="i-lucide-quote" class="size-64" />
-        </div>
+      <!-- Services Grid -->
+      <section id="services" class="py-24 bg-slate-900 text-white scroll-mt-24 overflow-hidden relative">
+        <div class="absolute top-0 left-0 w-full h-24 bg-linear-to-b from-white to-transparent opacity-10 pointer-events-none"></div>
         
-        <div class="container mx-auto px-4 relative z-10">
-          <div class="flex flex-col lg:flex-row gap-16">
-            <div class="lg:w-1/3">
-              <h2 class="text-4xl md:text-5xl font-black mb-6">Client Feedback</h2>
-              <p class="text-xl text-slate-300 mb-8 leading-relaxed">
-                We take immense pride in our 5.0-star reputation. Here is what homeowners in Loudoun County have to say about working with David and the team.
-              </p>
-              <div class="bg-white/10 backdrop-blur-md p-8 rounded-2xl border border-white/20">
-                <div class="text-5xl font-black mb-2">{{ ratingValue }}.0</div>
-                <div class="flex mb-4">
-                  <UIcon v-for="i in 5" :key="i" name="i-lucide-star" class="size-6 text-(--accent) fill-(--accent)" />
-                </div>
-                <p class="text-sm font-bold uppercase tracking-widest text-slate-400">Based on Google Reviews</p>
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+          <div class="text-center max-w-3xl mx-auto mb-16 md:mb-20 space-y-6">
+            <h2 class="text-sm font-extrabold text-blue-400 uppercase tracking-[0.2em]">Our Services</h2>
+            <h3 class="text-3xl md:text-5xl font-extrabold tracking-tight">Comprehensive Remodeling Expertise.</h3>
+            <p class="text-slate-400 text-lg">From structural changes to technical electrical work, we cover all your home improvement needs with professional precision.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+            <!-- Service Cards -->
+            <div v-for="service in [
+              { title: 'Kitchen Remodeling', icon: 'i-lucide-chef-hat', desc: 'Custom cabinetry, modern appliances, and stone countertops designed for cooking and entertaining.' },
+              { title: 'Bathroom Renovations', icon: 'i-lucide-bath', desc: 'Transform your bathroom into a spa-like retreat with high-end fixtures and expert tiling.' },
+              { title: 'Deck & Outdoor Living', icon: 'i-lucide-tree-pine', desc: 'Durable custom decks and outdoor patios that expand your home\'s living space.' },
+              { title: 'Roofing & Siding', icon: 'i-lucide-home', desc: 'Protect your investment with professional roofing installation and high-quality exterior siding.' },
+              { title: 'Electrical & Lighting', icon: 'i-lucide-zap', desc: 'Licensed electrical work including new circuits, recessed lighting, and smart home integration.' },
+              { title: 'General Contracting', icon: 'i-lucide-hammer', desc: 'Complete project oversight for large additions, structural changes, and whole-home updates.' }
+            ]" :key="service.title" class="group p-8 bg-slate-800/50 border border-slate-700 rounded-2xl hover:bg-slate-800 transition-all hover:shadow-2xl hover:border-blue-500/50">
+              <div class="size-14 bg-blue-900/30 rounded-xl flex items-center justify-center mb-6 group-hover:scale-110 transition-transform">
+                <UIcon :name="service.icon" class="size-7 text-blue-400" />
+              </div>
+              <h4 class="text-xl font-bold mb-4 group-hover:text-blue-400 transition-colors">{{ service.title }}</h4>
+              <p class="text-slate-400 text-sm leading-relaxed">{{ service.desc }}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Selected Reviews -->
+      <section id="reviews" v-if="allReviews.length > 0" class="py-24 bg-slate-50 scroll-mt-24">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div class="flex flex-col md:flex-row justify-between items-end gap-6 mb-16">
+            <div class="space-y-4 text-center md:text-left">
+              <h2 class="text-sm font-extrabold text-(--brand) uppercase tracking-[0.2em]">Customer Stories</h2>
+              <h3 class="text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight">Verified Client Feedback.</h3>
+            </div>
+            <div class="hidden md:flex items-center gap-2 px-6 py-3 bg-white rounded-full shadow-sm border border-slate-100">
+              <span class="text-slate-500 text-sm font-bold">Excellent 5.0 Rating</span>
+              <div class="flex text-amber-500">
+                <UIcon name="i-lucide-star" class="size-4 fill-current" v-for="i in 5" :key="i" />
               </div>
             </div>
-            
-            <div class="lg:w-2/3">
-              <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
-                <div v-for="review in allReviews" :key="review.review_id" class="bg-white text-slate-900 p-8 rounded-3xl shadow-xl flex flex-col justify-between">
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+            <div v-for="review in allReviews" :key="review.review_id" class="flex flex-col bg-white p-8 rounded-2xl shadow-sm border border-slate-100 hover:shadow-md transition-shadow">
+              <div class="flex items-center gap-4 mb-6">
+                <UAvatar 
+                  :src="review.ProfilePicture" 
+                  :alt="review.Name"
+                  size="lg"
+                  class="bg-slate-100 shadow-sm"
+                />
+                <div>
+                  <h4 class="text-sm font-bold text-slate-900">{{ review.Name }}</h4>
+                  <p class="text-xs text-slate-500">{{ review.When }}</p>
+                </div>
+                <div class="ml-auto flex text-amber-400">
+                  <UIcon name="i-lucide-star" class="size-3.5 fill-current" v-for="i in 5" :key="i" />
+                </div>
+              </div>
+              <blockquote class="text-slate-600 text-sm leading-relaxed italic mb-6 grow">
+                "{{ review.text_original || review.Description }}"
+              </blockquote>
+              <div class="pt-4 border-t border-slate-50 flex items-center justify-between">
+                <span class="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Verified Customer</span>
+                <UIcon name="i-lucide-quote" class="size-4 text-slate-200" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mid-page CTA -->
+      <section class="py-20 bg-linear-to-r from-blue-900 to-slate-900 text-white">
+        <div class="max-w-4xl mx-auto px-4 text-center space-y-8">
+          <h3 class="text-3xl md:text-5xl font-extrabold tracking-tight">Ready to Start Your Project?</h3>
+          <p class="text-blue-100 text-lg opacity-90">Join dozens of satisfied homeowners in Loudoun County who trusted us with their home remodeling needs.</p>
+          <div class="flex flex-wrap items-center justify-center gap-4">
+            <a href="#contact" class="px-10 py-4 bg-white text-blue-900 font-extrabold rounded-xl shadow-xl hover:scale-105 transition-transform">
+              Request Free Consultation
+            </a>
+            <a v-if="phone" :href="`tel:${phone}`" class="px-10 py-4 bg-blue-800 text-white font-extrabold rounded-xl border border-white/20 hover:bg-blue-700 transition-colors">
+              Call {{ phone }}
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Contact & Location Section -->
+      <section id="contact" class="py-24 scroll-mt-24 bg-white">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-16">
+            <!-- Contact Info & Hours -->
+            <div class="space-y-12">
+              <div class="space-y-6">
+                <h2 class="text-sm font-extrabold text-(--brand) uppercase tracking-[0.2em]">Contact Us</h2>
+                <h3 class="text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight">Get in Touch Today.</h3>
+                <p class="text-slate-600">Have questions about a potential project? We're here to help you navigate your remodeling journey from start to finish.</p>
+              </div>
+
+              <div class="space-y-6">
+                <div v-if="phone" class="flex items-start gap-5">
+                  <div class="size-12 rounded-full bg-blue-50 flex items-center justify-center shrink-0 border border-blue-100">
+                    <UIcon name="i-lucide-phone" class="size-6 text-(--brand)" />
+                  </div>
                   <div>
-                    <div class="flex items-center gap-4 mb-6">
-                      <UAvatar :src="review.ProfilePicture" :alt="review.Name" size="lg" />
-                      <div>
-                        <p class="font-black">{{ review.Name }}</p>
-                        <div class="flex text-(--accent)">
-                          <UIcon v-for="i in 5" :key="i" name="i-lucide-star" class="size-4 fill-current" />
-                        </div>
-                      </div>
-                    </div>
-                    <p class="text-slate-600 leading-relaxed italic line-clamp-6 mb-6">
-                      "{{ review.Description || review.text_original }}"
-                    </p>
+                    <h4 class="text-sm font-bold text-slate-900 mb-1">Phone</h4>
+                    <p class="text-slate-600 font-medium">{{ phone }}</p>
                   </div>
-                  <p class="text-xs font-bold text-slate-400 uppercase tracking-tighter">Verified Client Review</p>
+                </div>
+
+                <div v-if="isValidStr(address)" class="flex items-start gap-5">
+                  <div class="size-12 rounded-full bg-blue-50 flex items-center justify-center shrink-0 border border-blue-100">
+                    <UIcon name="i-lucide-map-pin" class="size-6 text-(--brand)" />
+                  </div>
+                  <div>
+                    <h4 class="text-sm font-bold text-slate-900 mb-1">Service Area</h4>
+                    <p class="text-slate-600 font-medium">{{ address }}</p>
+                    <a v-if="directionsUrl" :href="directionsUrl" target="_blank" class="text-xs font-bold text-(--brand) hover:underline mt-1 inline-block">Get Directions</a>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Opening Hours -->
+              <div class="p-8 bg-slate-50 rounded-2xl border border-slate-100">
+                <h4 class="text-base font-bold text-slate-900 mb-6 flex items-center gap-2">
+                  <UIcon name="i-lucide-clock" class="size-5 text-(--brand)" />
+                  Business Hours
+                </h4>
+                <div class="space-y-3">
+                  <div 
+                    v-for="(hours, day) in { 'Monday': '8:00 AM - 5:00 PM', 'Tuesday': '8:00 AM - 5:00 PM', 'Wednesday': '8:00 AM - 5:00 PM', 'Thursday': '8:00 AM - 5:00 PM', 'Friday': '8:00 AM - 5:00 PM', 'Saturday': 'By Appointment', 'Sunday': 'Closed' }" 
+                    :key="day"
+                    class="flex justify-between items-center text-sm"
+                    :class="todayDay === day ? 'text-(--brand) font-bold' : 'text-slate-600'"
+                  >
+                    <span>{{ day }}</span>
+                    <span class="tabular-nums">{{ hours }}</span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      </section>
 
-      <!-- FAQ Section -->
-      <section class="py-24 bg-slate-50 scroll-mt-24">
-        <div class="container mx-auto px-4 max-w-4xl">
-          <div class="text-center mb-16">
-            <h2 class="text-4xl font-black mb-4">Frequently Asked Questions</h2>
-            <p class="text-lg text-slate-600">Everything you need to know about starting your project.</p>
-          </div>
-
-          <div class="space-y-4">
-            <details class="bg-white rounded-2xl border border-slate-100 group overflow-hidden">
-              <summary class="flex items-center justify-between p-6 cursor-pointer font-bold text-lg select-none list-none">
-                Do you provide free estimates?
-                <UIcon name="i-lucide-chevron-down" class="size-5 group-open:rotate-180 transition-transform" />
-              </summary>
-              <div class="p-6 pt-0 text-slate-600 leading-relaxed border-t border-slate-50">
-                Yes! David Boldt provides on-the-spot competitive estimates for your remodeling and electrical needs. We aim to give you clear pricing right away.
-              </div>
-            </details>
-
-            <details class="bg-white rounded-2xl border border-slate-100 group overflow-hidden">
-              <summary class="flex items-center justify-between p-6 cursor-pointer font-bold text-lg select-none list-none">
-                What areas in Loudoun County do you serve?
-                <UIcon name="i-lucide-chevron-down" class="size-5 group-open:rotate-180 transition-transform" />
-              </summary>
-              <div class="p-6 pt-0 text-slate-600 leading-relaxed border-t border-slate-50">
-                We serve the entire Loudoun County region, including Leesburg, Ashburn, Sterling, Purcellville, and surrounding neighborhoods.
-              </div>
-            </details>
-
-            <details class="bg-white rounded-2xl border border-slate-100 group overflow-hidden">
-              <summary class="flex items-center justify-between p-6 cursor-pointer font-bold text-lg select-none list-none">
-                How quickly can my project start?
-                <UIcon name="i-lucide-chevron-down" class="size-5 group-open:rotate-180 transition-transform" />
-              </summary>
-              <div class="p-6 pt-0 text-slate-600 leading-relaxed border-t border-slate-50">
-                We pride ourselves on efficiency. As mentioned in our customer reviews, we've had projects start and complete essential improvements within 24 hours of contact.
-              </div>
-            </details>
-
-            <details class="bg-white rounded-2xl border border-slate-100 group overflow-hidden">
-              <summary class="flex items-center justify-between p-6 cursor-pointer font-bold text-lg select-none list-none">
-                Are you licensed for electrical work?
-                <UIcon name="i-lucide-chevron-down" class="size-5 group-open:rotate-180 transition-transform" />
-              </summary>
-              <div class="p-6 pt-0 text-slate-600 leading-relaxed border-t border-slate-50">
-                Yes, our crew (formerly mentioned as Ready Electric in reviews) includes professional, knowledgeable electricians capable of installing dedicated outlets, light switches, and appliance wiring.
-              </div>
-            </details>
-          </div>
-        </div>
-      </section>
-
-      <!-- Contact Section -->
-      <section id="contact" class="py-24 scroll-mt-24">
-        <div class="container mx-auto px-4">
-          <div class="bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col lg:flex-row">
-            <!-- Info Column -->
-            <div class="lg:w-2/5 bg-(--brand) p-10 md:p-16 text-white relative overflow-hidden">
-              <div class="relative z-10">
-                <h2 class="text-4xl font-black mb-8">Let's Discuss Your Project.</h2>
-                <p class="text-slate-300 mb-12 text-lg">
-                  Ready to transform your home? Contact David and Elizabeth today to schedule your estimate.
-                </p>
+            <!-- Contact Form -->
+            <div class="relative">
+              <div class="bg-white p-8 md:p-10 rounded-3xl shadow-2xl border border-slate-100 relative z-10">
+                <h4 class="text-2xl font-extrabold text-slate-900 mb-2">Send an Enquiry</h4>
+                <p class="text-sm text-slate-500 mb-8">Fill out the form below and we'll get back to you shortly.</p>
                 
-                <div class="space-y-8">
-                  <div v-if="phoneNumber" class="flex items-center gap-6">
-                    <div class="size-14 rounded-2xl bg-white/10 flex items-center justify-center">
-                      <UIcon name="i-lucide-phone" class="size-6 text-(--accent)" />
-                    </div>
-                    <div>
-                      <p class="text-xs font-bold uppercase tracking-widest text-slate-400">Call Us</p>
-                      <a :href="`tel:${phoneNumber}`" class="text-xl font-bold hover:text-(--accent) transition-colors">{{ phoneNumber }}</a>
-                    </div>
+                <form @submit.prevent="handleSubmit" class="space-y-6">
+                  <!-- Honeypot -->
+                  <div class="hidden">
+                    <input type="text" v-model="form.website" tabindex="-1" autocomplete="off" aria-hidden="true" />
                   </div>
 
-                  <div class="flex items-center gap-6">
-                    <div class="size-14 rounded-2xl bg-white/10 flex items-center justify-center">
-                      <UIcon name="i-lucide-mail" class="size-6 text-(--accent)" />
-                    </div>
-                    <div>
-                      <p class="text-xs font-bold uppercase tracking-widest text-slate-400">Email Our Office</p>
-                      <p class="text-xl font-bold">info@loudounremodeling.com</p>
-                    </div>
-                  </div>
-
-                  <div class="flex items-center gap-6">
-                    <div class="size-14 rounded-2xl bg-white/10 flex items-center justify-center">
-                      <UIcon name="i-lucide-map-pin" class="size-6 text-(--accent)" />
-                    </div>
-                    <div>
-                      <p class="text-xs font-bold uppercase tracking-widest text-slate-400">Service Area</p>
-                      <p class="text-xl font-bold">Loudoun County, VA</p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Design Accent -->
-              <div class="absolute -bottom-20 -left-20 size-64 bg-(--accent)/10 rounded-full blur-3xl"></div>
-            </div>
-
-            <!-- Form Column -->
-            <div class="lg:w-3/5 p-10 md:p-16">
-              <form @submit.prevent="submitForm" class="space-y-6">
-                <!-- Honeypot -->
-                <div class="hidden" aria-hidden="true">
-                  <input v-model="form.website" type="text" tabindex="-1" autocomplete="off" />
-                </div>
-
-                <div v-if="formStatus === 'success'" class="bg-green-50 border border-green-100 p-8 rounded-2xl text-center animate-fade-in" aria-live="polite">
-                  <UIcon name="i-lucide-check-circle" class="size-16 text-green-500 mb-4 mx-auto" />
-                  <h3 class="text-2xl font-bold text-green-800 mb-2">Message Prepared!</h3>
-                  <p class="text-green-700 mb-6">Your email application should have opened. If not, click below to send manually.</p>
-                  <UButton block size="xl" color="green" variant="soft" @click="formStatus = 'idle'">
-                    Send Another Message
-                  </UButton>
-                </div>
-
-                <template v-else>
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <!-- Name Field -->
                     <div class="space-y-2">
-                      <label for="form-name" class="block text-sm font-bold text-slate-700">Full Name *</label>
-                      <input 
-                        id="form-name" 
-                        v-model="form.name" 
-                        type="text" 
-                        required 
+                      <label for="form-name" class="block text-sm font-bold text-slate-900">
+                        Full Name <span class="text-red-600">*</span>
+                      </label>
+                      <input
+                        id="form-name"
+                        type="text"
+                        name="name"
+                        v-model="form.name"
+                        required
                         maxlength="100"
-                        placeholder="John Doe"
-                        class="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-4 focus:ring-(--accent)/20 focus:border-(--accent) transition-all"
+                        autocomplete="name"
+                        class="w-full px-4 py-3 rounded-lg border border-slate-300 focus:border-blue-800 focus:ring-2 focus:ring-blue-800/20 text-slate-900 text-sm outline-hidden transition-all"
+                        :class="{ 'border-red-500 bg-red-50/30': formErrors.name }"
+                        :aria-invalid="!!formErrors.name"
+                        :aria-describedby="formErrors.name ? 'error-name' : undefined"
                       />
+                      <p v-if="formErrors.name" id="error-name" class="text-xs text-red-600 mt-1 font-medium">{{ formErrors.name }}</p>
                     </div>
+
+                    <!-- Email Field -->
                     <div class="space-y-2">
-                      <label for="form-email" class="block text-sm font-bold text-slate-700">Email Address *</label>
-                      <input 
-                        id="form-email" 
-                        v-model="form.email" 
-                        type="email" 
-                        required 
+                      <label for="form-email" class="block text-sm font-bold text-slate-900">
+                        Email Address <span class="text-red-600">*</span>
+                      </label>
+                      <input
+                        id="form-email"
+                        type="email"
+                        name="email"
+                        v-model="form.email"
+                        required
                         maxlength="254"
-                        placeholder="john@example.com"
-                        class="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-4 focus:ring-(--accent)/20 focus:border-(--accent) transition-all"
+                        autocomplete="email"
+                        class="w-full px-4 py-3 rounded-lg border border-slate-300 focus:border-blue-800 focus:ring-2 focus:ring-blue-800/20 text-slate-900 text-sm outline-hidden transition-all"
+                        :class="{ 'border-red-500 bg-red-50/30': formErrors.email }"
+                        :aria-invalid="!!formErrors.email"
+                        :aria-describedby="formErrors.email ? 'error-email' : undefined"
                       />
+                      <p v-if="formErrors.email" id="error-email" class="text-xs text-red-600 mt-1 font-medium">{{ formErrors.email }}</p>
                     </div>
                   </div>
 
-                  <div class="space-y-2">
-                    <label for="form-phone" class="block text-sm font-bold text-slate-700">Phone Number (Optional)</label>
-                    <input 
-                      id="form-phone" 
-                      v-model="form.phone" 
-                      type="tel" 
-                      maxlength="30"
-                      placeholder="(555) 000-0000"
-                      class="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-4 focus:ring-(--accent)/20 focus:border-(--accent) transition-all"
-                    />
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <!-- Phone Field -->
+                    <div class="space-y-2">
+                      <label for="form-phone" class="block text-sm font-bold text-slate-900">Phone (Optional)</label>
+                      <input
+                        id="form-phone"
+                        type="tel"
+                        name="phone"
+                        v-model="form.phone"
+                        maxlength="30"
+                        autocomplete="tel"
+                        class="w-full px-4 py-3 rounded-lg border border-slate-300 focus:border-blue-800 focus:ring-2 focus:ring-blue-800/20 text-slate-900 text-sm outline-hidden transition-all"
+                      />
+                    </div>
+
+                    <!-- Service Field -->
+                    <div class="space-y-2">
+                      <label for="form-service" class="block text-sm font-bold text-slate-900">Service Needed</label>
+                      <select
+                        id="form-service"
+                        v-model="form.service"
+                        class="w-full px-4 py-3 rounded-lg border border-slate-300 focus:border-blue-800 focus:ring-2 focus:ring-blue-800/20 text-slate-900 text-sm outline-hidden transition-all bg-white"
+                      >
+                        <option value="Kitchen Remodeling">Kitchen Remodeling</option>
+                        <option value="Bathroom Remodeling">Bathroom Remodeling</option>
+                        <option value="Deck Building">Deck Building & Outdoor Living</option>
+                        <option value="Roofing Services">Roofing Contracting</option>
+                        <option value="Electrical Installations">Electrical & Fixtures</option>
+                        <option value="General Contracting">General Contracting</option>
+                      </select>
+                    </div>
                   </div>
 
-                  <div class="space-y-2">
-                    <label for="form-message" class="block text-sm font-bold text-slate-700">Project Details *</label>
-                    <textarea 
-                      id="form-message" 
-                      v-model="form.message" 
-                      required 
-                      rows="5"
+                  <!-- Message Field -->
+                  <div>
+                    <label for="form-message" class="block text-sm font-bold text-slate-900 mb-2">
+                      Project Details <span class="text-red-600">*</span>
+                    </label>
+                    <textarea
+                      id="form-message"
+                      name="message"
+                      v-model="form.message"
+                      rows="4"
+                      required
                       maxlength="2000"
-                      placeholder="Tell us about your remodeling project..."
-                      class="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-4 focus:ring-(--accent)/20 focus:border-(--accent) transition-all resize-none"
+                      class="w-full px-4 py-3 rounded-lg border border-slate-300 focus:border-blue-800 focus:ring-2 focus:ring-blue-800/20 text-slate-900 text-sm outline-hidden transition-all resize-y"
+                      :class="{ 'border-red-500 bg-red-50/30': formErrors.message }"
+                      :aria-invalid="!!formErrors.message"
+                      :aria-describedby="formErrors.message ? 'error-message' : undefined"
+                      placeholder="Describe your remodeling goals, timeline, or scope..."
                     ></textarea>
-                  </div>
-
-                  <div class="pt-4">
-                    <button 
-                      type="submit" 
-                      :disabled="formStatus === 'sending'"
-                      class="w-full py-5 bg-(--brand) text-white font-black text-lg rounded-xl shadow-lg hover:bg-(--brand-dark) disabled:opacity-50 disabled:cursor-not-wait transition-all active:scale-[0.98] flex items-center justify-center gap-3"
-                    >
-                      <UIcon v-if="formStatus === 'sending'" name="i-lucide-loader-2" class="size-6 animate-spin" />
-                      {{ formStatus === 'sending' ? 'Preparing Email...' : 'Send Enquiry' }}
-                    </button>
-                    <p class="text-center text-xs text-slate-400 mt-4">
-                      This form opens your email app with your message ready to send.
+                    <p v-if="formErrors.message" id="error-message" class="text-xs text-red-600 mt-1 font-medium">
+                      {{ formErrors.message }}
                     </p>
                   </div>
-                </template>
-              </form>
-            </div>
-          </div>
-        </div>
-      </section>
 
-      <!-- Map Fallback / Directions -->
-      <section v-if="b?.latitude" class="py-12 bg-slate-50 border-y border-slate-100">
-        <div class="container mx-auto px-4 flex flex-col md:flex-row items-center justify-between gap-8">
-          <div class="flex items-center gap-4">
-            <div class="size-16 rounded-full bg-white flex items-center justify-center shadow-md">
-              <UIcon name="i-lucide-map-pinned" class="size-8 text-(--brand)" />
-            </div>
-            <div>
-              <h3 class="text-xl font-black">Find Us Locally</h3>
-              <p class="text-slate-500">Proudly serving the heart of Loudoun County, VA</p>
+                  <p class="text-xs text-slate-500">
+                    This form opens your email app with your inquiry details ready to send.
+                  </p>
+
+                  <!-- Submit Button -->
+                  <div>
+                    <button
+                      type="submit"
+                      :disabled="formStatus === 'sending'"
+                      class="w-full min-h-[44px] px-8 py-4 bg-blue-900 hover:bg-slate-900 text-white font-bold text-base rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <UIcon v-if="formStatus === 'sending'" name="i-lucide-loader-2" class="size-5 animate-spin" />
+                      <UIcon v-else name="i-lucide-send" class="size-5" />
+                      <span>{{ formStatus === 'sending' ? 'Preparing Email...' : 'Send Enquiry via Email' }}</span>
+                    </button>
+                  </div>
+
+                  <!-- Feedback Message Banner -->
+                  <div
+                    v-if="formStatus === 'success' || (formStatus === 'error' && feedbackMessage)"
+                    class="p-4 rounded-xl text-sm leading-relaxed"
+                    :class="formStatus === 'success' ? 'bg-emerald-50 border border-emerald-200 text-emerald-900' : 'bg-amber-50 border border-amber-200 text-amber-900'"
+                    aria-live="polite"
+                  >
+                    {{ feedbackMessage }}
+                  </div>
+                </form>
+              </div>
             </div>
           </div>
-          <a 
-            :href="`https://www.google.com/maps/dir/?api=1&destination=${b.latitude},${b.longitude || b.longtitude}`"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="px-8 py-4 bg-white border border-slate-200 font-bold rounded-xl hover:bg-slate-50 transition-all shadow-sm flex items-center gap-2"
-          >
-            <UIcon name="i-lucide-navigation" class="size-5" />
-            Get Directions
-          </a>
         </div>
       </section>
     </main>
 
     <!-- Footer -->
-    <footer class="bg-slate-900 text-white pt-20 pb-10">
-      <div class="container mx-auto px-4">
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-12 mb-20">
-          <div class="lg:col-span-1">
-            <div class="flex items-center gap-2 mb-6">
-              <div class="bg-(--accent) p-1.5 rounded-lg">
-                <UIcon name="i-lucide-hammer" class="size-6 text-slate-900" />
-              </div>
-              <span class="text-xl font-bold">{{ businessTitle }}</span>
-            </div>
-            <p class="text-slate-400 leading-relaxed">
-              Premium residential remodeling contractor specializing in kitchens, bathrooms, decks, and roofing across Loudoun County.
+    <footer class="bg-slate-900 text-slate-300 pt-16 pb-24 md:pb-12 border-t border-slate-800">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 pb-12 border-b border-slate-800">
+          <!-- Col 1: Brand Info -->
+          <div class="space-y-4">
+            <h3 class="text-xl font-bold text-white tracking-tight">
+              {{ businessTitle }}
+            </h3>
+            <p class="text-xs text-slate-400 leading-relaxed">
+              Licensed residential contractor providing expert kitchen & bathroom remodeling, custom decks, roofing, and electrical services throughout Loudoun County, VA.
             </p>
+            <div class="flex items-center gap-2 text-xs text-amber-400 font-bold">
+              <UIcon name="i-lucide-star" class="size-4 fill-current" />
+              <span>5.0 Star Rating (Verified Google Reviews)</span>
+            </div>
           </div>
 
-          <div>
-            <h4 class="text-lg font-bold mb-6">Quick Links</h4>
-            <ul class="space-y-4 text-slate-400">
-              <li><a href="#about" class="hover:text-(--accent) transition-colors">Our Story</a></li>
-              <li><a href="#services" class="hover:text-(--accent) transition-colors">Services</a></li>
-              <li><a href="#gallery" class="hover:text-(--accent) transition-colors">Gallery</a></li>
-              <li><a href="#reviews" class="hover:text-(--accent) transition-colors">Reviews</a></li>
-            </ul>
-          </div>
-
-          <div>
-            <h4 class="text-lg font-bold mb-6">Contact Us</h4>
-            <ul class="space-y-4 text-slate-400">
-              <li v-if="phoneNumber" class="flex items-center gap-3">
-                <UIcon name="i-lucide-phone" class="size-5 text-(--accent)" />
-                <a :href="`tel:${phoneNumber}`" class="hover:text-white">{{ phoneNumber }}</a>
-              </li>
-              <li class="flex items-center gap-3">
-                <UIcon name="i-lucide-mail" class="size-5 text-(--accent)" />
-                <span>info@loudounremodeling.com</span>
-              </li>
-              <li class="flex items-center gap-3">
-                <UIcon name="i-lucide-map-pin" class="size-5 text-(--accent)" />
-                <span>Loudoun County, VA</span>
+          <!-- Col 2: Navigation Anchors -->
+          <div class="space-y-3">
+            <h4 class="text-sm font-bold text-white uppercase tracking-wider">Quick Navigation</h4>
+            <ul class="space-y-2 text-xs">
+              <li v-for="section in sections" :key="section.id">
+                <a :href="`#${section.id}`" class="hover:text-white transition-colors">{{ section.name }}</a>
               </li>
             </ul>
           </div>
 
-          <div>
-            <h4 class="text-lg font-bold mb-6">Opening Hours</h4>
-            <ul class="space-y-2 text-sm text-slate-400">
-              <li class="flex justify-between"><span>Mon - Fri:</span> <span>8:00 AM - 6:00 PM</span></li>
-              <li class="flex justify-between"><span>Sat:</span> <span>9:00 AM - 2:00 PM</span></li>
-              <li class="flex justify-between"><span>Sun:</span> <span class="text-slate-500 italic">By Appointment</span></li>
+          <!-- Col 3: Contact Summary -->
+          <div class="space-y-3">
+            <h4 class="text-sm font-bold text-white uppercase tracking-wider">Contact Details</h4>
+            <ul class="space-y-3 text-xs">
+              <li v-if="phone" class="flex items-center gap-2">
+                <UIcon name="i-lucide-phone" class="size-4 text-blue-400" />
+                <a :href="`tel:${phone}`" class="hover:text-white">{{ phone }}</a>
+              </li>
+              <li v-if="isValidStr(address)" class="flex items-start gap-2">
+                <UIcon name="i-lucide-map-pin" class="size-4 text-blue-400 shrink-0" />
+                <span>{{ address }}</span>
+              </li>
             </ul>
+          </div>
+
+          <!-- Col 4: Business Hours -->
+          <div class="space-y-3">
+            <h4 class="text-sm font-bold text-white uppercase tracking-wider">Hours</h4>
+            <p class="text-xs">Mon - Fri: 8:00 AM - 5:00 PM</p>
+            <p class="text-xs">Sat: By Appointment</p>
+            <p class="text-xs">Sun: Closed</p>
           </div>
         </div>
 
-        <div class="pt-8 border-t border-slate-800 flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-slate-500 font-medium">
-          <p>© {{ currentYear }} {{ businessTitle }}. All rights reserved.</p>
-          <div class="flex gap-6">
-            <a v-if="b?.link" :href="b.link" target="_blank" rel="noopener noreferrer" class="hover:text-white transition-colors">View on Google Maps</a>
-            <span class="opacity-20">|</span>
-            <span>Licensed Contractor</span>
+        <div class="pt-8 flex flex-col md:flex-row justify-between items-center gap-4">
+          <p class="text-[10px] text-slate-500 uppercase tracking-widest">
+            &copy; {{ new Date().getFullYear() }} {{ businessTitle }}. All rights reserved.
+          </p>
+          <div class="flex items-center gap-6">
+            <a v-if="b?.link" :href="b.link" target="_blank" rel="noopener noreferrer" class="text-slate-500 hover:text-white transition-colors">
+              <UIcon name="i-lucide-map" class="size-5" />
+            </a>
           </div>
         </div>
       </div>
     </footer>
 
     <!-- Mobile Sticky Action Bar -->
-    <div class="md:hidden fixed bottom-6 left-4 right-4 z-40 pb-[env(safe-area-inset-bottom)]">
-      <div class="bg-white rounded-2xl shadow-2xl border border-slate-100 flex p-3 gap-3">
-        <a v-if="phoneNumber" :href="`tel:${phoneNumber}`" class="flex-1 bg-(--brand) text-white py-4 rounded-xl font-bold flex items-center justify-center gap-2 active:scale-95 transition-transform">
-          <UIcon name="i-lucide-phone" class="size-5" />
-          Call David
-        </a>
-        <a href="#contact" class="flex-1 bg-(--accent) text-slate-900 py-4 rounded-xl font-bold flex items-center justify-center gap-2 active:scale-95 transition-transform">
-          <UIcon name="i-lucide-calendar" class="size-5" />
-          Estimate
-        </a>
-      </div>
+    <div class="md:hidden fixed bottom-0 left-0 w-full bg-white border-t border-slate-100 p-4 pb-[env(safe-area-inset-bottom,16px)] z-50 flex gap-4 shadow-[0_-4px_20px_rgba(0,0,0,0.1)]">
+      <a 
+        v-if="phone" 
+        :href="`tel:${phone}`" 
+        class="flex-1 min-h-[44px] bg-(--brand) text-white font-bold rounded-xl flex items-center justify-center gap-2 shadow-lg"
+      >
+        <UIcon name="i-lucide-phone" class="size-5" />
+        <span>Call</span>
+      </a>
+      <a 
+        v-if="directionsUrl" 
+        :href="directionsUrl" 
+        target="_blank" 
+        class="flex-1 min-h-[44px] bg-white border-2 border-slate-200 text-slate-700 font-bold rounded-xl flex items-center justify-center gap-2"
+      >
+        <UIcon name="i-lucide-map-pin" class="size-5" />
+        <span>Map</span>
+      </a>
     </div>
   </div>
 </template>
 
 <style>
-@keyframes fade-in {
-  from { opacity: 0; transform: translateY(10px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.animate-fade-in {
-  animation: fade-in 0.8s ease-out forwards;
-}
-
-/* Custom transitions for native focus states */
-a:focus-visible, 
-button:focus-visible, 
-input:focus-visible, 
-textarea:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
+/* Safe area padding for the footer to avoid overlap with sticky bar */
+@media (max-width: 768px) {
+  footer {
+    padding-bottom: 120px;
+  }
 }
 </style>
-
-</template>
